@@ -15,7 +15,7 @@ and tables of the article. Laboratory of Bioinformatics and Systems (LBS), UFMG.
 
 | Folder | Content |
 |---|---|
-| `analysis/` | the 19 analysis scripts, run in order (below), and `ldb3_conservation/` (alignment of the LDB3 case study) |
+| `analysis/` | the 24 analysis scripts, run in order (below), and `ldb3_conservation/` (alignment of the LDB3 case study) |
 | `scripts/` | two scripts run outside Colab, on a GPU or CPU server, for the long runs of two predictors |
 | `other_tools/` | search for published O-GlcNAc predictors and builders of Supplementary Tables S3, S4, S6 and S7 |
 | `figures/` | sources of Figure 1 (draw.io) and of the Figure 12 screenshots |
@@ -72,6 +72,11 @@ Times and hardware are those recorded by the scripts (Supplementary Table S9).
 | `17_website_data.py` | data files of the web server's proteome browser | CPU |
 | `18_literature_search.py` | PubMed records per year (Supplementary Figure S2) | CPU |
 | `19_zenodo_record.py` | builds the Zenodo data record: one zip per group of files, manifest and checksums, README | CPU |
+| `20_timing_benchmark.py` | every tool timed in one session on one GPU, with loading, feature extraction and inference apart, and by protein length (Supplementary Tables S11 and S12, Supplementary Figure S3) | GPU |
+| `21_metrics_analyses.py` | paired bootstrap over proteins for every metric: test set, by organism, external studies, and all models on the common sites; precision-recall curves (Tables 2 and 3, Supplementary Tables S13 to S15 and S24, Figure 3, Supplementary Figures S5 and S6) | CPU |
+| `22_serine_threonine_analyses.py` | serines against threonines, sequence context around reported and predicted sites, and the in-silico substitution scan (Figure 10, Supplementary Tables S16 to S19, Supplementary Figures S7 to S10 and S12 to S14) | GPU (the scan) |
+| `23_topk_analyses.py` | top-k hit rate stratified by reported sites and by candidate residues, with the random baseline of each stratum (Supplementary Table S20, Supplementary Figures S15 to S17) | CPU |
+| `24_calibration_external_analysis.py` | calibration on the external studies, with and without homologs and restricted to proteins with a localised site (Supplementary Tables S21 to S23, Supplementary Figures S18 and S19) | CPU |
 
 `scripts/lm_oglcnac_site_external.py` (LM-OGlcNAc-Site on the external studies, 38.7 h on an A100)
 and `scripts/stack_oglypred_plm_long_proteins.py` (Stack-OglyPred-PLM on proteins too long for the
