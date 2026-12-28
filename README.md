@@ -17,7 +17,7 @@ and tables of the article. Laboratory of Bioinformatics and Systems (LBS), UFMG.
 |---|---|
 | `analysis/` | the 24 analysis scripts, run in order (below), and `ldb3_conservation/` (alignment of the LDB3 case study) |
 | `scripts/` | two scripts run outside Colab, on a GPU or CPU server, for the long runs of two predictors |
-| `other_tools/` | search for published O-GlcNAc predictors and builders of Supplementary Tables S3, S4, S6 and S7 |
+| `other_tools/` | search for published O-GlcNAc predictors and builders of Supplementary Tables S3, S4, S6, S7 and S13 to S24 |
 | `figures/` | sources of Figure 1 (draw.io) and of the Figure 12 screenshots |
 | `results/` | small result tables (compute times, grid ranking, paired tests) |
 | `third_party/` | `assemble.py`, which builds the scripts that use code without a license (below) |
