@@ -861,89 +861,135 @@ plt.show()
 # %%
 import io
 import os
+
+import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-import matplotlib.pyplot as plt
-from matplotlib.lines import Line2D
 from PIL import Image
-from statsmodels.stats.proportion import proportion_confint
+from tqdm.auto import tqdm
 
 # ---------------------------------------------------------------------------
 # Supplementary figure: calibration of the final model
-#   Residues of a set are sorted by calibrated probability and split into N_BINS bins of equal size;
-#   each bin gives its mean probability and the observed fraction of positives (95% Wilson interval).
-#   (A) Test set, log scales, with the intervals.
-#   (B) All unmasked residues of our O-GlcNAcAtlas 5.0 dataset, by set (training, validation, test),
-#   0-ZOOM on both axes (every bin lies below it). Validation residues were used to fit the Platt
-#   scaling, so their agreement with the diagonal is expected.
-#   Grey line: perfect calibration. Negatives are unverified, so the fractions are lower bounds.
+#   Residues of a split are sorted by calibrated probability and split into N_BINS bins of
+#   equal count; each bin gives its mean probability and the share of its residues labelled
+#   positive in Atlas 5.0.
+#   The interval is a percentile interval over B resamplings of the proteins of the split,
+#   not a binomial interval: the serines and threonines of one protein share a sequence and
+#   are reported together, so they are not independent draws, and an interval that assumes
+#   they are comes out too narrow. The same interval is used for the external studies in
+#   notebook 24, so the two figures can be read side by side.
+#   (A) The three splits on log scales. (B) The same, 0 to ZOOM on both axes. Validation
+#   residues were used to fit the Platt scaling, so their agreement with the diagonal is
+#   expected. A bin whose observed share is zero cannot be drawn on a log scale and is named
+#   in the output instead.
+#   Grey line: perfect calibration. Negatives are unverified, so the shares are lower bounds.
 #   Input: atlas_site_scores.parquet (NB14 cell 3; its test rows match the NB05 test scores).
-#   Plotting only; nothing is rescored.
-#   Frontiers figure rules: 180 mm wide, text >= 8 pt, panels labelled (A)-(B), no red or green;
-#   PDF and RGB TIFF at 300 dpi.
+#   Nothing is rescored here.
+#   Frontiers figure rules: 180 mm wide, text >= 8 pt, panels labelled (A)-(B), no red or
+#   green; PDF and RGB TIFF at 300 dpi.
 # ---------------------------------------------------------------------------
 FINAL_DIR = 'data_processed/final_model'
 FIG_DIR = 'results/figures/final_model'
 os.makedirs(FIG_DIR, exist_ok=True)
 BLUE, GREY, LIGHT, INK = '#2a78d6', '#8a8984', '#a9a8a2', '#4a4945'
-N_BINS = 10
-ZOOM = 0.15
-SETS = {'train': ('Training', LIGHT), 'val': ('Validation', INK), 'test': ('Test', BLUE)}
+N_BINS, B, SEED = 10, 2000, 0
+SPLITS = {'train': ('Training', LIGHT), 'val': ('Validation', INK), 'test': ('Test', BLUE)}
 
-def equal_count_bins(p, y, n_bins):
-    """Residues sorted by probability, split into n_bins bins of equal size: mean probability,
-    observed fraction of positives and its 95% Wilson interval."""
-    order = np.argsort(p, kind='stable')
-    rows = []
-    for idx in np.array_split(order, n_bins):
-        k, n = int(y[idx].sum()), len(idx)
-        low, high = proportion_confint(k, n, alpha=0.05, method='wilson')
-        rows.append({'sites': n, 'positives': k, 'mean_probability': p[idx].mean(), 'observed_fraction': k / n,
-                     'ci_low': low, 'ci_high': high})
-    return pd.DataFrame(rows)
+def equal_count_bins(frame):
+    """Bins of equal count, with an interval from resampling the proteins of the split."""
+    probability = frame['probability'].to_numpy()
+    positive = frame['positive'].to_numpy().astype(np.float64)
+    order = np.argsort(probability, kind='stable')
+    place = np.empty(len(frame), dtype=np.int64)
+    for index, part in enumerate(np.array_split(order, N_BINS)):
+        place[part] = index
+    protein = pd.factorize(frame['protein_id'])[0]
+    n_proteins = protein.max() + 1
+
+    cell = protein * N_BINS + place
+    residues = np.bincount(cell, minlength=n_proteins * N_BINS).reshape(n_proteins, N_BINS)
+    found = np.bincount(cell, weights=positive,
+                        minlength=n_proteins * N_BINS).reshape(n_proteins, N_BINS)
+    expected = np.bincount(cell, weights=probability,
+                           minlength=n_proteins * N_BINS).reshape(n_proteins, N_BINS)
+
+    generator = np.random.default_rng(SEED)
+    draws = np.empty((B, N_BINS))
+    for replicate in range(B):
+        times = np.bincount(generator.integers(0, n_proteins, n_proteins),
+                            minlength=n_proteins).astype(np.float64)
+        counted, hit = times @ residues, times @ found
+        with np.errstate(invalid='ignore'):
+            draws[replicate] = np.where(counted > 0, hit / np.maximum(counted, 1), np.nan)
+
+    counted, hit, predicted = residues.sum(axis=0), found.sum(axis=0), expected.sum(axis=0)
+    return pd.DataFrame({'bin': np.arange(1, N_BINS + 1), 'sites': counted.astype(int),
+                         'positives': hit.astype(int),
+                         'proteins': (residues > 0).sum(axis=0).astype(int),
+                         'mean_probability': predicted / counted,
+                         'observed_fraction': hit / counted,
+                         'ci_low': np.nanpercentile(draws, 2.5, axis=0),
+                         'ci_high': np.nanpercentile(draws, 97.5, axis=0)})
 
 scores = pd.read_parquet(f'{FINAL_DIR}/atlas_site_scores.parquet')
-bins = {split: equal_count_bins(d['probability'].to_numpy(), d['positive'].to_numpy(int), N_BINS)
-        for split, d in scores.groupby('split')}
-for split, (label, _) in SETS.items():
-    d = scores[scores['split'] == split]
-    print(f'{label}: {len(d):,} S/T, {int(d["positive"].sum()):,} positive; mean probability '
-          f'{d["probability"].mean():.4f}, fraction positive {d["positive"].mean():.4f}')
-assert all((b['mean_probability'].max() < ZOOM) and (b['observed_fraction'].max() < ZOOM) for b in bins.values())
+bins = {split: equal_count_bins(frame)
+        for split, frame in tqdm(scores.groupby('split'), desc='splits')}
+for split, (label, _) in SPLITS.items():
+    frame = scores[scores['split'] == split]
+    print(f'{label}: {len(frame):,} S/T on {frame["protein_id"].nunique():,} proteins, '
+          f'{int(frame["positive"].sum()):,} positive; mean probability '
+          f'{frame["probability"].mean():.4f}, fraction positive {frame["positive"].mean():.4f}')
+table = pd.concat([frame.assign(split=split) for split, frame in bins.items()],
+                  ignore_index=True)
+table.to_csv(f'{FINAL_DIR}/atlas_equal_count_bins_vs_labels.csv', index=False)
 
-plt.rcParams.update({'font.size': 8, 'axes.titlesize': 8, 'axes.labelsize': 8, 'xtick.labelsize': 8,
-                     'ytick.labelsize': 8, 'legend.fontsize': 8, 'axes.spines.top': False, 'axes.spines.right': False})
-fig, (ax_rel, ax_all) = plt.subplots(1, 2, figsize=(180 / 25.4, 100 / 25.4), layout='constrained')
+drawn = pd.concat(bins.values())
+zoom = float(np.ceil(100 * max(drawn['mean_probability'].max(), drawn['ci_high'].max())) / 100)
+low = 0.5 * min(drawn.loc[drawn['observed_fraction'] > 0, 'observed_fraction'].min(),
+                drawn['mean_probability'].min())
+high = 2 * max(drawn['mean_probability'].max(), drawn['ci_high'].max())
 
-rel = bins['test']
-low_lim = 0.5 * min(rel['ci_low'].min(), rel['mean_probability'].min())
-high_lim = 2 * max(rel['ci_high'].max(), rel['mean_probability'].max())
-ax_rel.plot([low_lim, high_lim], [low_lim, high_lim], color=GREY, linewidth=1)
-test_line = ax_rel.errorbar(rel['mean_probability'], rel['observed_fraction'],
-                            yerr=[rel['observed_fraction'] - rel['ci_low'], rel['ci_high'] - rel['observed_fraction']],
-                            color=BLUE, marker='o', markersize=4, linewidth=1.5, elinewidth=1, capsize=0)
-ax_rel.set(xscale='log', yscale='log', xlim=(low_lim, high_lim), ylim=(low_lim, high_lim),
-           xlabel='Mean calibrated probability (log scale)', ylabel='Observed fraction positive (log scale)')
-ax_rel.set_title(f'(A) Test set, {N_BINS} bins', loc='left')
-
-ax_all.plot([0, ZOOM], [0, ZOOM], color=GREY, linewidth=1, zorder=0)
-for split, (label, colour) in SETS.items():
-    b = bins[split]
-    ax_all.plot(b['mean_probability'], b['observed_fraction'], linestyle='none', marker='o', markersize=4, color=colour,
-                label=f'{label}\n{b["sites"].sum():,} S/T\n{b["positives"].sum():,} positive')
-ax_all.set(xlim=(0, ZOOM), ylim=(0, ZOOM), xlabel='Mean calibrated probability', ylabel='Fraction labelled positive')
-ax_all.set_title(f'(B) All residues of our dataset, {N_BINS} bins per set', loc='left')
-
-for ax in (ax_rel, ax_all):
+plt.rcParams.update({'font.size': 8, 'axes.titlesize': 8, 'axes.labelsize': 8,
+                     'xtick.labelsize': 8, 'ytick.labelsize': 8, 'legend.fontsize': 8,
+                     'axes.spines.top': False, 'axes.spines.right': False})
+fig, axes = plt.subplots(1, 2, figsize=(180 / 25.4, 100 / 25.4), layout='constrained')
+for panel, (ax, logarithmic) in enumerate(zip(axes, [True, False])):
+    if logarithmic:
+        ax.plot([low, high], [low, high], color=GREY, linewidth=1, zorder=0)
+        ax.set(xscale='log', yscale='log', xlim=(low, high), ylim=(low, high),
+               xlabel='Mean calibrated probability (log scale)',
+               ylabel='Fraction labelled positive (log scale)')
+    else:
+        ax.plot([0, zoom], [0, zoom], color=GREY, linewidth=1, zorder=0)
+        ax.set(xlim=(0, zoom), ylim=(0, zoom), xlabel='Mean calibrated probability',
+               ylabel='Fraction labelled positive in Atlas 5.0')
+    for split, (label, colour) in SPLITS.items():
+        part = bins[split]
+        if logarithmic:
+            part = part[part['observed_fraction'] > 0]
+        ax.errorbar(part['mean_probability'], part['observed_fraction'],
+                    yerr=[part['observed_fraction'] - part['ci_low'].clip(
+                        lower=low if logarithmic else 0),
+                          part['ci_high'] - part['observed_fraction']],
+                    color=colour, marker='o', markersize=4, linewidth=1.5, elinewidth=1,
+                    capsize=0,
+                    label=f'{label} ({bins[split]["sites"].sum():,} S/T, '
+                          f'{bins[split]["positives"].sum():,} positive)')
     ax.set_aspect('equal')
-# set legend in the empty upper left of (B): every bin with probability < 0.1 has a fraction < 0.05
-ax_all.legend(frameon=False, loc='upper left')
-fig.legend([test_line, Line2D([], [], color=GREY, linewidth=1)],
-           ['(A) O-GlcNAcFinder, test set (bars: 95% confidence interval)', 'Perfect calibration'],
-           loc='outside lower center', ncols=2, frameon=False)
+    ax.set_title(f'({"AB"[panel]}) {N_BINS} bins per split, '
+                 f'{"log scales" if logarithmic else f"0 to {zoom:g}"}', loc='left')
+axes[1].legend(frameon=False, loc='upper left')
+fig.suptitle('Bars: 95% interval from resampling proteins. Grey line: perfect calibration',
+             x=0.01, ha='left', fontsize=8)
 
 fig.savefig(f'{FIG_DIR}/figure_supplementary_calibration.pdf')
 buffer = io.BytesIO()
 fig.savefig(buffer, format='png', dpi=300)
-Image.open(buffer).convert('RGB').save(f'{FIG_DIR}/figure_supplementary_calibration.tif', dpi=(300, 300))
+Image.open(buffer).convert('RGB').save(f'{FIG_DIR}/figure_supplementary_calibration.tif',
+                                       dpi=(300, 300))
 plt.show()
+
+empty = drawn[drawn['observed_fraction'] <= 0]
+if len(empty):
+    print(f'{len(empty)} bins hold no positive residue and are left out of panel A')
+print(table.to_string(index=False, float_format='{:.4f}'.format))
